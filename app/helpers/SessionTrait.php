@@ -125,6 +125,14 @@ trait SessionTrait {
     // Termina la sesión avisando al cliente: JSON 401 para AJAX (el JS de
     // sesión.js redirige al login) o redirect con ?motivo= para navegación.
     private function finalizarSesion(string $motivo, string $mensaje): void {
+        // Libera la sesión única si sigue siendo nuestra (coincide el token).
+        // Con motivo 'sesion_unica' el token ya no coincide, así que se
+        // respeta la sesión del otro dispositivo.
+        SesionUnicaHelper::liberar(
+            isset($_SESSION['id_responsable']) ? (int)$_SESSION['id_responsable'] : 0,
+            isset($_SESSION['sesion_token']) ? (string)$_SESSION['sesion_token'] : ''
+        );
+
         $this->destruirSesion();
 
         if ($this->esPeticionAjax()) {
@@ -145,7 +153,8 @@ trait SessionTrait {
     // Comprueba que la sesión siga siendo válida antes de dejar operar:
     //  1) no expirada por inactividad (cierre no avisado);
     //  2) sin una propuesta de cierre de pestaña ya vencida;
-    //  3) la cuenta siga activa en BD (TAREA 1.5).
+    //  3) la sesión siga siendo la única vigente para ese usuario;
+    //  4) la cuenta siga activa en BD (TAREA 1.5).
     // Al fallar, destruye la sesión y responde según el tipo de petición.
     private function validarSesionViva(): void {
         $this->startSession();
@@ -167,7 +176,12 @@ trait SessionTrait {
             }
         }
 
-        // 3) TAREA 1.5: la cuenta debe seguir vigente en la base de datos.
+        // 3) SESIÓN ÚNICA: el token de esta sesión debe seguir siendo el
+        //    vigente en storage/sesiones_activas.json. Si no coincide, otro
+        //    dispositivo ya inició sesión con las mismas credenciales.
+        $this->validarSesionUnica();
+
+        // 4) TAREA 1.5: la cuenta debe seguir vigente en la base de datos.
         //    Si la BD falla se omite la comprobación (fail-open): mejor seguir
         //    sirviendo la petición que expulsar a todos por un fallo puntual.
         $idResponsable = isset($_SESSION['id_responsable']) ? (int)$_SESSION['id_responsable'] : 0;
@@ -212,6 +226,43 @@ trait SessionTrait {
         // Cada petición mantiene viva la sesión (el pulso de sesión.js lo hace
         // también cuando la pestaña está abierta pero sin usar).
         $_SESSION['ultima_actividad'] = time();
+    }
+
+    // ─── Sesión única: un solo dispositivo por usuario ────────────────────
+
+    // Compara el token de esta sesión con el registrado en
+    // storage/sesiones_activas.json. Si cambió (o la sesión no tiene token,
+    // por haberse creado antes de este cambio), se cierra la sesión.
+    private function validarSesionUnica(): void {
+        $idResponsable = isset($_SESSION['id_responsable']) ? (int)$_SESSION['id_responsable'] : 0;
+        if ($idResponsable <= 0) {
+            return; // sin usuario no hay nada que comparar (lo resuelve la cuenta)
+        }
+
+        $token = isset($_SESSION['sesion_token']) ? (string)$_SESSION['sesion_token'] : '';
+
+        // Sesión anterior a la implementación: sin token no es la única
+        // vigente, se pide un nuevo inicio de sesión (una sola vez).
+        if ($token === '') {
+            $this->finalizarSesion('sesion_expirada',
+                'Su sesión ya no es válida. Inicie sesión nuevamente.');
+        }
+
+        $estado = SesionUnicaHelper::estado($idResponsable, $token);
+
+        // 'vencido' se reporta como inactividad: es el mismo caso del
+        // chequeo 1 (normalmente ya habría cortado antes por ese motivo).
+        if ($estado === 'vencido') {
+            $this->finalizarSesion('inactividad',
+                'Su sesión se cerró por inactividad. Inicie sesión nuevamente.');
+        }
+
+        // 'ausente' (registro borrado) o 'ajeno' (otro dispositivo inició
+        // sesión y reemplazó este token).
+        if ($estado !== 'ok') {
+            $this->finalizarSesion('sesion_unica',
+                'Su sesión fue abierta desde otro dispositivo. Inicie sesión nuevamente.');
+        }
     }
 
     public function redirectIfLoggedIn(): void {
@@ -419,6 +470,15 @@ trait SessionTrait {
     }
 
     public function logout(): void {
+        // Libera la sesión única ANTES de destruirla, y solo si el token
+        // coincide: así no se borra la sesión de otro dispositivo que ya
+        // haya reemplazado a la nuestra.
+        $this->startSession();
+        SesionUnicaHelper::liberar(
+            isset($_SESSION['id_responsable']) ? (int)$_SESSION['id_responsable'] : 0,
+            isset($_SESSION['sesion_token']) ? (string)$_SESSION['sesion_token'] : ''
+        );
+
         $this->destruirSesion();
 
         // Cierre pedido por JS (beacon de pestaña / fetch keepalive): se responde

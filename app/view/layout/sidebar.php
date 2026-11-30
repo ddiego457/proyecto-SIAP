@@ -58,8 +58,77 @@ if (!function_exists('sidebarLink')) {
                 sidebarLink($claveModulo, $iconoLink, $etiquetaLink, $urlActual);
             endforeach; ?>
         <?php endif; ?>
+
+        <!-- APARTADO: MANUAL DE USUARIO (visible para todos los roles) -->
+        <div class="sidebar-section-title" style="margin-top:20px;">Ayuda</div>
+        <button type="button" id="btnAbrirManual" class="sidebar-link" style="width:100%;background:none;border:none;text-align:left;cursor:pointer;font:inherit;color:inherit;">
+            <span class="icon">&#128214;</span> <span class="sidebar-link-label">Manual de Usuario</span>
+        </button>
     </nav>
 </aside>
+
+<?php
+// ─── Archivos de manual según el rol del usuario ───────────────────
+// Los archivos viven en assets/manuales/. Se detecta el rol desde
+// $_SESSION['rol'] (texto: Administrador / Coordinador / Usuario).
+$rolActual = strtolower(trim($_SESSION['rol'] ?? 'usuario'));
+if (strpos($rolActual, 'admin') !== false) {
+    $sufijoManual = 'Administrador';
+} elseif (strpos($rolActual, 'coordinador') !== false) {
+    $sufijoManual = 'Coordinador';
+} else {
+    $sufijoManual = 'Usuario';
+}
+
+$manualWordUrl = 'assets/manuales/' . rawurlencode('Manual_' . $sufijoManual . '_Siap.docx');
+$manualPptUrl  = 'assets/manuales/' . rawurlencode('SIAP – Guía rápida del ' . $sufijoManual . '.pptx');
+?>
+
+<!-- MODAL: MANUAL DE USUARIO (se abre desde "Manual de Usuario" en la sidebar) -->
+<div id="modalManualUsuario" class="modal-backdrop" style="display:none;">
+    <div class="modal-panel" style="max-width:520px;">
+        <div class="modal-header">
+            <h3>&#128214; Manual de Usuario</h3>
+            <button type="button" id="btnCerrarManual" class="modal-close" aria-label="Cerrar">&times;</button>
+        </div>
+        <div class="modal-body" style="text-align:center; padding:24px;">
+            <p style="margin-bottom:6px; color:var(--text-muted);">
+                Rol actual: <strong><?php echo htmlspecialchars(ucfirst($sufijoManual)); ?></strong>
+            </p>
+            <p style="margin-bottom:20px; color:var(--text-muted);">
+                Seleccione el formato en el que desea descargar el manual:
+            </p>
+            <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
+                <a href="<?php echo htmlspecialchars($manualPptUrl); ?>" download class="btn btn-success" style="text-decoration:none;display:inline-flex;align-items:center;gap:8px;">
+                    <i class="fa-solid fa-file-powerpoint" aria-hidden="true"></i> PowerPoint (.pptx)
+                </a>
+                <a href="<?php echo htmlspecialchars($manualWordUrl); ?>" download class="btn btn-primary" style="text-decoration:none;display:inline-flex;align-items:center;gap:8px;">
+                    <i class="fa-solid fa-file-word" aria-hidden="true"></i> Word (.docx)
+                </a>
+            </div>
+        </div>
+        <div class="modal-footer">
+            <button type="button" id="btnCerrarManual2" class="btn btn-outline">Cerrar</button>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    var btnAbrir = document.getElementById('btnAbrirManual');
+    var modal = document.getElementById('modalManualUsuario');
+    if (!btnAbrir || !modal) return;
+
+    function abrir() { modal.style.display = 'flex'; }
+    function cerrar() { modal.style.display = 'none'; }
+
+    btnAbrir.addEventListener('click', abrir);
+    document.getElementById('btnCerrarManual').addEventListener('click', cerrar);
+    document.getElementById('btnCerrarManual2').addEventListener('click', cerrar);
+    modal.addEventListener('click', function(e) { if (e.target === modal) cerrar(); });
+    document.addEventListener('keydown', function(e) { if (e.key === 'Escape') cerrar(); });
+});
+</script>
 
 <!-- MODAL: FOTO DE PERFIL (se abre desde "Editar foto" en el menú del topbar — ver userMenu.php) -->
 <div id="modalFotoPerfil" class="modal-backdrop" style="display:none;">

@@ -7,10 +7,10 @@
 
     abstract class ConnectDB {
 
-        private $host   = 'localhost';
-        private $dbname = 'siap_db';
-        private $user   = 'root';
-        private $pass   = '';
+        private $host   = 'sql208.infinityfree.com';
+        private $dbname = 'if0_43510128_siap_db';
+        private $user   = 'if0_43510128';
+        private $pass   = 'qRRgJ324kJt';
         
         private $connection;
 

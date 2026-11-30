@@ -4,6 +4,7 @@
 use EquipoSiap\Siap\model\UserModel;
 use EquipoSiap\Siap\helpers\MailHelper;
 use EquipoSiap\Siap\helpers\IntentosLoginHelper;
+use EquipoSiap\Siap\helpers\SesionUnicaHelper;
 use EquipoSiap\Siap\helpers\EnvHelper;
 
 // CIERRE DE SESIÓN: ?url=inicio&type=logout
@@ -28,6 +29,11 @@ if (isset($_GET['type']) && $_GET['type'] == 'ping') {
     }
 
     $clientTs = isset($_POST['clientTs']) ? (int)$_POST['clientTs'] : 0;
+
+    // SESIÓN ÚNICA: si otro dispositivo reemplazó esta sesión, se avisa ya
+    // (devuelve 401 con el motivo y destruye la sesión).
+    $this->validarSesionUnica();
+
     if ($clientTs > 0) {
         // La página siguiente confirmó que la pestaña no se cerró: se revoca el
         // cierre propuesto y se recuerda el sello por si el aviso de cierre
@@ -37,6 +43,14 @@ if (isset($_GET['type']) && $_GET['type'] == 'ping') {
     }
 
     $_SESSION['ultima_actividad'] = time();
+
+    // Mantiene viva la sesión única en storage/ mientras la pestaña use el
+    // sistema (si no, el registro vencería por inactividad y otro dispositivo
+    // podría entrar).
+    SesionUnicaHelper::renovar(
+        isset($_SESSION['id_responsable']) ? (int)$_SESSION['id_responsable'] : 0,
+        isset($_SESSION['sesion_token']) ? (string)$_SESSION['sesion_token'] : ''
+    );
 
     echo json_encode([
         'success'          => true,
@@ -87,6 +101,8 @@ if ($motivoSesion !== '') {
         'cuenta_inactiva' => 'Su cuenta fue deshabilitada o dejó de tener una dependencia asignada. Contacte al administrador.',
         'inactividad'     => 'Su sesión se cerró por inactividad. Inicie sesión nuevamente.',
         'sesion_cerrada'  => 'Se cerró la ventana del sistema. Inicie sesión nuevamente.',
+        'sesion_unica'    => 'Su sesión fue abierta desde otro dispositivo. Inicie sesión nuevamente.',
+        'sesion_expirada' => 'Su sesión ya no es válida. Inicie sesión nuevamente.',
     ];
     if (isset($avisosSesion[$motivoSesion])) {
         $aviso = $avisosSesion[$motivoSesion];
@@ -215,13 +231,37 @@ if($_SERVER['REQUEST_METHOD'] === 'POST'){
 
         if (isset($loginResult['status']) && $loginResult['status'] == 1) {
             IntentosLoginHelper::limpiar($claveIntento);
+
+            $idResponsableLogin = (int)$loginResult['data'][0]['id_responsable'];
+
+            // SESIÓN ÚNICA: si ya hay una sesión vigente para este usuario
+            // (otro dispositivo con las mismas credenciales), NO se autentica.
+            // Solo se evalúa tras validar la contraseña, para no revelar si
+            // la cuenta existe.
+            if (SesionUnicaHelper::haySesionActiva($idResponsableLogin)) {
+                $error = "Ya tiene una sesión activa en otro dispositivo. "
+                    . "Cierre esa sesión o espere "
+                    . (int)ceil($this->limiteInactividadSegundos() / 60)
+                    . " minutos de inactividad.";
+                include 'app/view/loginDesign.php';
+                die();
+            }
+
+            // Nueva sesión: ID regenerado (evita fijación de sesión) y token
+            // aleatorio que identifica esta sesión como la única vigente.
+            session_regenerate_id(true);
+            $tokenSesion = SesionUnicaHelper::generarToken();
+            SesionUnicaHelper::registrar($idResponsableLogin, $tokenSesion);
+
             $this->setSession([
                 'rol'            => $loginResult['data'][0]['rol'],
                 'id_dep'         => $loginResult['data'][0]['id_dep'],
                 'usuario'        => $loginResult['data'][0]['dependencia'],
                 'nombre'         => $loginResult['data'][0]['responsable'],
-                'id_responsable' => $loginResult['data'][0]['id_responsable'],
-                'foto'           => $loginResult['data'][0]['foto']
+                'id_responsable' => $idResponsableLogin,
+                'foto'           => $loginResult['data'][0]['foto'],
+                'sesion_token'   => $tokenSesion,
+                'ultima_actividad' => time(),
             ]);
             $home = $this->homeForRole();
             header('location: ' . $home);
