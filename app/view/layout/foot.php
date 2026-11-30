@@ -6,6 +6,23 @@
 <script src="assets/js/perfil.js?v=<?php echo file_exists('assets/js/perfil.js') ? filemtime('assets/js/perfil.js') : time(); ?>"></script>
 <script src="assets/js/constantes.js?v=<?php echo file_exists('assets/js/constantes.js') ? filemtime('assets/js/constantes.js') : time(); ?>"></script>
 <script src="assets/js/validaciones.js?v=<?php echo file_exists('assets/js/validaciones.js') ? filemtime('assets/js/validaciones.js') : time(); ?>"></script>
+<?php if (!empty($_SESSION['sesion'])):
+    // Pulso de sesión y aviso de cierre de pestaña (assets/js/sesion.js).
+    // El intervalo sale de /.env para poder ajustarlo sin tocar código.
+    $pulsoSesionSeg = (int) \EquipoSiap\Siap\helpers\EnvHelper::get('SESSION_HEARTBEAT_SEGUNDOS', '60');
+    if ($pulsoSesionSeg < 15) {
+        $pulsoSesionSeg = 60;
+    }
+?>
+<script>
+    window.SIAP_SESION = {
+        ping:     '?url=inicio&type=ping',
+        cerrar:   '?url=inicio&type=cerrar_sesion',
+        pulsoSeg: <?php echo $pulsoSesionSeg; ?>
+    };
+</script>
+<script src="assets/js/sesion.js?v=<?php echo file_exists('assets/js/sesion.js') ? filemtime('assets/js/sesion.js') : time(); ?>"></script>
+<?php endif; ?>
 <?php if(isset($jsFile)): ?>
 <script src="assets/js/<?php echo $jsFile; ?>?v=<?php echo file_exists("assets/js/{$jsFile}") ? filemtime("assets/js/{$jsFile}") : time(); ?>"></script>
 <?php endif; ?>

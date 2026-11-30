@@ -60,9 +60,158 @@ trait SessionTrait {
 
     public function requireLogin(): void {
         if (!$this->isLoggedIn()) {
+            // En AJAX no tiene sentido redirigir: se responde 401 para que
+            // assets/js/sesion.js pueda mostrar el aviso y volver al login.
+            if ($this->esPeticionAjax()) {
+                header('Content-Type: application/json; charset=utf-8');
+                http_response_code(401);
+                echo json_encode([
+                    'success' => false,
+                    'error'   => 'sesion_cerrada',
+                    'message' => 'Su sesión ya no es válida. Inicie sesión nuevamente.',
+                ]);
+                exit;
+            }
             header("Location: " . $this->loginUrl);
             exit();
         }
+        // Tarea 1.5 + cierre de sesión: se revalida en CADA petición.
+        $this->validarSesionViva();
+    }
+
+    // ─── Sesión viva: inactividad, cierre de pestaña y cuenta vigente ──────
+
+    // Minutos sin ninguna petición antes de cerrar la sesión. Es el respaldo
+    // cuando el navegador muere sin avisar (crash, cierre forzado, sleep).
+    private function limiteInactividadSegundos(): int {
+        $minutos = (int) EnvHelper::get('SESSION_TIMEOUT_MINUTUTES', '30');
+        if ($minutos < 1) {
+            $minutos = 30;
+        }
+        return $minutos * 60;
+    }
+
+    // Segundos de gracia entre el aviso de cierre de pestaña y el cierre real.
+    // Da tiempo a que la página siguiente confirme que fue una navegación
+    // (clic en la sidebar, F5) y no un cierre verdadero de la ventana.
+    private function graciaCierreSegundos(): int {
+        $segundos = (int) EnvHelper::get('SESSION_GRACE_SEGUNDOS', '10');
+        if ($segundos < 1) {
+            $segundos = 10;
+        }
+        return $segundos;
+    }
+
+    // ¿La petición espera JSON? (jQuery envía X-Requested-With solo.)
+    private function esPeticionAjax(): bool {
+        if (strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest') {
+            return true;
+        }
+        return strpos(strtolower((string)($_SERVER['HTTP_ACCEPT'] ?? '')), 'application/json') !== false;
+    }
+
+    // Destruye la sesión y sus cookies, sin redirigir (compartido por logout,
+    // por los cierres automáticos y por la validación de cada petición).
+    private function destruirSesion(): void {
+        $this->startSession();
+        $_SESSION = [];
+        if (ini_get('session.use_cookies')) {
+            $params = session_get_cookie_params();
+            setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'] ?? '', $params['secure'] ?? false, $params['httponly'] ?? true);
+        }
+        session_destroy();
+    }
+
+    // Termina la sesión avisando al cliente: JSON 401 para AJAX (el JS de
+    // sesión.js redirige al login) o redirect con ?motivo= para navegación.
+    private function finalizarSesion(string $motivo, string $mensaje): void {
+        $this->destruirSesion();
+
+        if ($this->esPeticionAjax()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code(401);
+            echo json_encode([
+                'success' => false,
+                'error'   => $motivo,
+                'message' => $mensaje,
+            ]);
+            exit;
+        }
+
+        header('Location: ' . $this->loginUrl . '&motivo=' . rawurlencode($motivo));
+        exit;
+    }
+
+    // Comprueba que la sesión siga siendo válida antes de dejar operar:
+    //  1) no expirada por inactividad (cierre no avisado);
+    //  2) sin una propuesta de cierre de pestaña ya vencida;
+    //  3) la cuenta siga activa en BD (TAREA 1.5).
+    // Al fallar, destruye la sesión y responde según el tipo de petición.
+    private function validarSesionViva(): void {
+        $this->startSession();
+
+        // 1) Inactividad: nadie ha hecho peticiones durante el tiempo límite.
+        $ultima = isset($_SESSION['ultima_actividad']) ? (int)$_SESSION['ultima_actividad'] : 0;
+        if ($ultima > 0 && (time() - $ultima) > $this->limiteInactividadSegundos()) {
+            $this->finalizarSesion('inactividad',
+                'Su sesión se cerró por inactividad. Inicie sesión nuevamente.');
+        }
+
+        // 2) Una pestaña avisó de su cierre y nadie confirmó que fue una
+        //    navegación: se trata como cierre real de la ventana.
+        if (isset($_SESSION['cierre_propuesto']) && is_array($_SESSION['cierre_propuesto'])) {
+            $serverTs = isset($_SESSION['cierre_propuesto']['serverTs']) ? (int)$_SESSION['cierre_propuesto']['serverTs'] : 0;
+            if ((time() - $serverTs) > $this->graciaCierreSegundos()) {
+                $this->finalizarSesion('sesion_cerrada',
+                    'Se cerró la ventana del sistema. Inicie sesión nuevamente.');
+            }
+        }
+
+        // 3) TAREA 1.5: la cuenta debe seguir vigente en la base de datos.
+        //    Si la BD falla se omite la comprobación (fail-open): mejor seguir
+        //    sirviendo la petición que expulsar a todos por un fallo puntual.
+        $idResponsable = isset($_SESSION['id_responsable']) ? (int)$_SESSION['id_responsable'] : 0;
+        if ($idResponsable <= 0) {
+            $this->finalizarSesion('cuenta_inactiva',
+                'Su sesión ya no es válida. Inicie sesión nuevamente.');
+        }
+
+        $cuenta = null;
+        try {
+            $usuario = new \EquipoSiap\Siap\model\UserModel();
+            $cuenta = $usuario->getEstadoSesion($idResponsable);
+        } catch (\Throwable $e) {
+            $cuenta = false; // false = no se pudo consultar -> no se expulsa
+        }
+
+        if ($cuenta === null) {
+            $this->finalizarSesion('cuenta_inactiva',
+                'Su cuenta fue deshabilitada o dejó de tener una dependencia asignada. Contacte al administrador.');
+        }
+
+        // Sincroniza con la BD lo que pudo cambiar estando la sesión abierta
+        // (rol, dependencia, nombre o foto) para no operar con datos viejos.
+        if ($cuenta !== false) {
+            if (isset($cuenta['rol']) && $_SESSION['rol'] !== $cuenta['rol']) {
+                $_SESSION['rol'] = $cuenta['rol'];
+            }
+            if (isset($cuenta['id_dep']) && (int)$_SESSION['id_dep'] !== (int)$cuenta['id_dep']) {
+                $_SESSION['id_dep'] = (int)$cuenta['id_dep'];
+            }
+            if (isset($cuenta['nombre']) && $_SESSION['nombre'] !== $cuenta['nombre']) {
+                $_SESSION['nombre'] = $cuenta['nombre'];
+            }
+            if (array_key_exists('foto', $cuenta) && ($_SESSION['foto'] ?? null) !== $cuenta['foto']) {
+                $_SESSION['foto'] = $cuenta['foto'];
+            }
+            if (isset($cuenta['nom_dep']) && $_SESSION['usuario'] !== $cuenta['nom_dep']) {
+                $_SESSION['usuario'] = $cuenta['nom_dep'];
+            }
+        }
+
+        // Cada petición mantiene viva la sesión (el pulso de sesión.js lo hace
+        // también cuando la pestaña está abierta pero sin usar).
+        $_SESSION['ultima_actividad'] = time();
     }
 
     public function redirectIfLoggedIn(): void {
@@ -270,13 +419,16 @@ trait SessionTrait {
     }
 
     public function logout(): void {
-        $this->startSession();
-        $_SESSION = [];
-        if (ini_get('session.use_cookies')) {
-            $params = session_get_cookie_params();
-            setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'] ?? '', $params['secure'] ?? false, $params['httponly'] ?? true);
+        $this->destruirSesion();
+
+        // Cierre pedido por JS (beacon de pestaña / fetch keepalive): se responde
+        // JSON en vez de redirigir, ya que la respuesta no se navega.
+        if ($this->esPeticionAjax()) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['success' => true, 'message' => 'Sesión cerrada.']);
+            exit;
         }
-        session_destroy();
+
         header("Location: " . $this->loginUrl);
         exit();
     }

@@ -109,7 +109,7 @@ $(document).ready(function() {
 
     // Inactivar
     $(document).on('click', '.btn-inactivar', function() {
-        if (!confirm('¿Inhabilitar esta dependencia?')) return;
+        if (!confirm('¿Inhabilitar esta dependencia? Los responsables vinculados serán dados de baja.')) return;
         const idItem = this.value;
         $.ajax({
             url: currentUrl,

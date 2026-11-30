@@ -11,9 +11,87 @@ if (isset($_GET['type']) && $_GET['type'] == 'logout') {
     $this->logout();
 }
 
+// PULSO DE SESIÓN: ?url=inicio&type=ping (assets/js/sesion.js, cada 60 s)
+// Renueva la actividad y revoca una propuesta de cierre cuando en realidad
+// fue una navegación dentro del sistema (clic en la sidebar, F5).
+if (isset($_GET['type']) && $_GET['type'] == 'ping') {
+    header('Content-Type: application/json; charset=utf-8');
+
+    if (!$this->isLoggedIn()) {
+        http_response_code(401);
+        echo json_encode([
+            'success' => false,
+            'error'   => 'sesion_cerrada',
+            'message' => 'Su sesión ya no es válida. Inicie sesión nuevamente.',
+        ]);
+        exit;
+    }
+
+    $clientTs = isset($_POST['clientTs']) ? (int)$_POST['clientTs'] : 0;
+    if ($clientTs > 0) {
+        // La página siguiente confirmó que la pestaña no se cerró: se revoca el
+        // cierre propuesto y se recuerda el sello por si el aviso de cierre
+        // llega DESPUÉS de esta confirmación (ambos órdenes quedan cubiertos).
+        unset($_SESSION['cierre_propuesto']);
+        $_SESSION['cierre_confirmado_ts'] = $clientTs;
+    }
+
+    $_SESSION['ultima_actividad'] = time();
+
+    echo json_encode([
+        'success'          => true,
+        'propuestaActiva'  => isset($_SESSION['cierre_propuesto']),
+        'tiempoRestante'   => $this->limiteInactividadSegundos(),
+    ]);
+    exit;
+}
+
+// CIERRE DE PESTAÑA: ?url=inicio&type=cerrar_sesion (fetch keepalive/beacon)
+// NO destruye la sesión: deja una propuesta con vencimiento. Si durante la
+// gracia nadie la revoca (porque la ventana realmente se cerró), la próxima
+// petición la destruye en SessionTrait::validarSesionViva().
+if (isset($_GET['type']) && $_GET['type'] == 'cerrar_sesion') {
+    header('Content-Type: application/json; charset=utf-8');
+
+    if ($this->isLoggedIn()) {
+        $clientTs = isset($_POST['clientTs']) ? (int)$_POST['clientTs'] : 0;
+        $yaConfirmado = $clientTs > 0
+            && isset($_SESSION['cierre_confirmado_ts'])
+            && (int)$_SESSION['cierre_confirmado_ts'] === $clientTs;
+
+        // Si la navegación ya confirmó este mismo sello, el aviso de cierre
+        // llegó tarde y corresponde a una página que sigue viva: se ignora.
+        if (!$yaConfirmado) {
+            $_SESSION['cierre_propuesto'] = [
+                'clientTs' => $clientTs,
+                'serverTs' => time(),
+            ];
+        }
+    }
+
+    echo json_encode(['success' => true]);
+    exit;
+}
+
 $userModel = new UserModel();
 $error = false;
 $success = false;
+
+// Aviso informativo (no es un error de formulario) cuando la sesión se cerró
+// desde fuera del login: cuenta deshabilitada, inactividad o cierre de ventana.
+// Los mensajes deben mantenerse en sincronía con SessionTrait::finalizarSesion().
+$aviso = false;
+$motivoSesion = isset($_GET['motivo']) ? (string)$_GET['motivo'] : '';
+if ($motivoSesion !== '') {
+    $avisosSesion = [
+        'cuenta_inactiva' => 'Su cuenta fue deshabilitada o dejó de tener una dependencia asignada. Contacte al administrador.',
+        'inactividad'     => 'Su sesión se cerró por inactividad. Inicie sesión nuevamente.',
+        'sesion_cerrada'  => 'Se cerró la ventana del sistema. Inicie sesión nuevamente.',
+    ];
+    if (isset($avisosSesion[$motivoSesion])) {
+        $aviso = $avisosSesion[$motivoSesion];
+    }
+}
 
 // RECUPERACIÓN paso 1: solicitar enlace por correo (?url=inicio&type=recuperar)
 if (isset($_GET['type']) && $_GET['type'] == 'recuperar') {

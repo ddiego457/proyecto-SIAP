@@ -33,6 +33,12 @@
         <h1 class="welcome-title">Bienvenido</h1>
         <p class="welcome-subtitle">Ingrese sus credenciales para acceder al sistema</p>
 
+        <?php if (!empty($aviso)): ?>
+            <div style="color: #8a6d3b; background: #fcf8e3; padding: 10px; border-radius: 5px; margin-bottom: 15px; border: 1px solid #faebcc;">
+                <?php echo htmlspecialchars($aviso); ?>
+            </div>
+        <?php endif; ?>
+
         <?php if (!empty($error)): ?>
             <div class="error-message" style="color: #d9534f; background: #f2dede; padding: 10px; border-radius: 5px; margin-bottom: 15px; border: 1px solid #ebccd1;">
                 <strong>Error:</strong> <?php echo htmlspecialchars($error); ?>

@@ -82,9 +82,44 @@ class UserModel extends ConnectDB {
         return $this->executeGetUser($id);
     }
 
+    // TAREA 1.5: re-verifica en cada petición que la cuenta siga vigente.
+    // Devuelve los datos que deben sincronizarse con la sesión, o null si la
+    // cuenta no existe, está dada de baja o ya no tiene cargo activo.
+    public function getEstadoSesion(int $idResponsable) {
+        if ($idResponsable <= 0) {
+            return null;
+        }
+        return $this->executeGetEstadoSesion($idResponsable);
+    }
+
     // ==================================================================
     // MÉTODOS PRIVADOS (implementación y acceso a BD)
     // ==================================================================
+
+    // Misma condición que el login: responsables.estado = 1 Y existir un cargo
+    // activo (cargo.estado = 1). El LEFT JOIN deja id_dep en NULL cuando el
+    // responsable perdió su cargo, lo que también lo deja fuera de sesión.
+    // Sin try/catch a propósito: un fallo de BD debe propagarse y no confundir
+    // "cuenta dada de baja" con "no se pudo consultar" (el llamador decide).
+    private function executeGetEstadoSesion(int $idResponsable) {
+        $query = "SELECT r.estado AS estado, r.nom_resp AS nombre, r.foto AS foto,
+            rl.descripcion AS rol, c.id_dep AS id_dep, d.nom_dep AS nom_dep
+            FROM responsables AS r
+            LEFT JOIN cargo AS c ON c.id_responsable = r.id_responsable AND c.estado = 1
+            LEFT JOIN dependencias AS d ON d.id_dep = c.id_dep
+            LEFT JOIN roles AS rl ON rl.id_rol = r.id_rol
+            WHERE r.id_responsable = ?
+            LIMIT 1";
+        $stmt = $this->conex->prepare($query);
+        $stmt->bindValue(1, $idResponsable, PDO::PARAM_INT);
+        $stmt->execute();
+        $data = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$data || (int)$data['estado'] !== 1 || $data['id_dep'] === null) {
+            return null;
+        }
+        return $data;
+    }
 
     // Busca usuario activo en BD, compara contraseña (hash) y retorna status
     private function executeLoginSistema(string $usuario, string $password) {

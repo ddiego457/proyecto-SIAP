@@ -49,9 +49,30 @@
                 die();
             }
             if (isset($_POST['inactivateItem'])) {
-                $result = (bool)$object->delete((string)$_POST['idItem']);
+                $idDep = (string)$_POST['idItem'];
+                $idPropio = isset($_SESSION['id_responsable']) ? (int)$_SESSION['id_responsable'] : 0;
+
+                // No se puede eliminar la dependencia de la que uno mismo es
+                // responsable: cerraría el propio cargo y la tarea 1.5
+                // expulsaría al usuario en su siguiente petición. Misma
+                // protección que responsableModel::delete() con la propia cuenta.
+                if ($idPropio > 0 && $object->esResponsableDeLaDependencia($idDep, $idPropio)) {
+                    header('Content-Type: application/json; charset=utf-8');
+                    echo json_encode([
+                        'success' => false,
+                        'message' => 'No puede eliminar la dependencia de la que es responsable.',
+                    ]);
+                    die();
+                }
+
+                $result = (bool)$object->delete($idDep);
                 header('Content-Type: application/json; charset=utf-8');
-                echo json_encode(['success' => $result, 'message' => $result ? 'Registro inhabilitado' : 'Error al inhabilitar']);
+                echo json_encode([
+                    'success' => $result,
+                    'message' => $result
+                        ? 'Dependencia inhabilitada y responsables dados de baja'
+                        : 'Error al inhabilitar',
+                ]);
                 die();
             }
             if (isset($_POST['activateItem'])) {

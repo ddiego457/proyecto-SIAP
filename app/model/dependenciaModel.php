@@ -135,6 +135,28 @@ class dependenciaModel extends ConnectDB
     // ==========================================================
     // [D] - ELIMINAR: El controlador llama a delete(...)
     // ==========================================================
+
+    // ¿Tiene ese responsable un cargo activo en esa dependencia? Lo usa el
+    // controlador para bloquear la eliminación de la dependencia propia.
+    public function esResponsableDeLaDependencia(string $idDep, int $idResponsable)
+    {
+        return $this->executeEsResponsableDeLaDependencia($idDep, $idResponsable);
+    }
+
+    private function executeEsResponsableDeLaDependencia(string $idDep, int $idResponsable)
+    {
+        if ($idResponsable <= 0) {
+            return false;
+        }
+        $stmt = $this->conex->prepare(
+            "SELECT 1 FROM cargo WHERE id_dep = ? AND id_responsable = ? AND estado = 1 LIMIT 1"
+        );
+        $stmt->bindValue(1, $idDep);
+        $stmt->bindValue(2, $idResponsable, \PDO::PARAM_INT);
+        $stmt->execute();
+        return (bool) $stmt->fetchColumn();
+    }
+
     public function delete(string $id)
     {
         // Guardamos el identificador de forma interna
@@ -144,15 +166,57 @@ class dependenciaModel extends ConnectDB
         return $this->executeDelete();
     }
 
-    // El método privado encargado del borrado lógico
+    // El método privado encargado del borrado lógico.
+    // Además de desactivar la dependencia, da de baja a todos los
+    // responsables que tengan un cargo activo en ella. Es la misma lógica
+    // que responsableModel::executeDelete(), con la clave cambiada de
+    // id_responsable a id_dep (como hace executeAssignToDependencia()).
     private function executeDelete()
     {
+        $transaccion = false;
         try {
+            // 1. Se capturan ANTES los responsables vinculados: si se hiciera
+            //    después de cerrar los cargos, o con un IN sobre toda la tabla
+            //    cargo, se darían de baja quienes solo estuvieron ahí antes.
+            $stmt = $this->conex->prepare(
+                "SELECT id_responsable FROM cargo WHERE id_dep = ? AND estado = 1"
+            );
+            $stmt->bindValue(1, $this->id);
+            $stmt->execute();
+            $ids = $stmt->fetchAll(\PDO::FETCH_COLUMN);
+
+            $this->conex->beginTransaction();
+            $transaccion = true;
+
+            // 2. Desvincular: se cierra el cargo activo de la dependencia
+            $stmt = $this->conex->prepare(
+                "UPDATE cargo SET estado = 0, fecha_fin = ? WHERE id_dep = ? AND estado = 1"
+            );
+            $stmt->bindValue(1, date('Y-m-d'));
+            $stmt->bindValue(2, $this->id);
+            $stmt->execute();
+
+            // 3. Dar de baja a TODOS los responsables vinculados
+            if (!empty($ids)) {
+                $placeholders = implode(',', array_fill(0, count($ids), '?'));
+                $stmt = $this->conex->prepare(
+                    "UPDATE responsables SET estado = 0
+                      WHERE estado = 1 AND id_responsable IN ($placeholders)"
+                );
+                $stmt->execute(array_map('intval', $ids));
+            }
+
+            // 4. La dependencia queda inactiva
             $stmt = $this->conex->prepare("UPDATE dependencias SET estado = 0 WHERE id_dep = ?");
             $stmt->bindValue(1, $this->id);
             $stmt->execute();
+
+            $this->conex->commit();
             return true;
         } catch (\PDOException $e) {
+            if ($transaccion) {
+                $this->conex->rollBack();
+            }
             return false;
         }
     }
